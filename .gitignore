@@ -4,3 +4,4 @@ build/
 *.elf
 # local test files
 *.log
+tools/icon-preview.png

@@ -135,6 +135,31 @@ function Send-DockIRSignal {
     }
 }
 
+function Join-DockIRSteps {
+    <# Joins several encoded steps into one signal, with GapMs of silence between them.
+       Used for the blaster's button, which stores a single timing list. All steps must share a carrier. #>
+    param([Parameter(Mandatory)][object[]]$Steps, [int]$GapMs = 1500)
+    $freqs = @($Steps | ForEach-Object { [int]$_.Frequency } | Sort-Object -Unique)
+    if ($freqs.Count -gt 1) { throw 'Button codes must all use the same carrier frequency (codes for the same TV normally do).' }
+    $t = New-Object System.Collections.Generic.List[int]
+    foreach ($s in $Steps) {
+        $st = @($s.Timings | ForEach-Object { [int]$_ })
+        if ($st.Count % 2 -eq 0) { $st = $st[0..($st.Count - 2)] }   # must end on a mark before the gap
+        if ($t.Count) { $t.Add($GapMs * 1000) }
+        $t.AddRange([int[]]$st)
+    }
+    if ($t.Count -gt 1000) { throw "Too many codes for the button ($($t.Count) timings, the blaster stores up to 1000). Remove a step." }
+    [pscustomobject]@{ Frequency = $freqs[0]; Timings = $t.ToArray() }
+}
+
+function Get-DockIRButtonInfo {
+    <# Returns the number of timings stored for the blaster's button, or $null if unknown. #>
+    param([Parameter(Mandatory)][string]$Port)
+    $r = Invoke-DockIRCommand -Port $Port -Line 'INFO'
+    $m = [regex]::Match([string]$r, 'SAVED (\d+)')
+    if ($m.Success) { [int]$m.Groups[1].Value }
+}
+
 function Save-DockIRButtonSignal {
     <# Stores one signal on the blaster so its physical button sends it. #>
     param([Parameter(Mandatory)][string]$Port, [Parameter(Mandatory)]$Signal)
@@ -169,7 +194,15 @@ function Get-IrdbBrands {
         $cached = Get-Content $cache -Raw | ConvertFrom-Json   # PS 5.1: assign, then enumerate
         return @($cached | ForEach-Object { $_ })
     }
-    $items = Invoke-GitHubApi ([uri]::EscapeDataString($Category))
+    try {
+        $items = Invoke-GitHubApi ([uri]::EscapeDataString($Category))
+    } catch {
+        if (Test-Path $cache) {                                  # offline: use the old list
+            $cached = Get-Content $cache -Raw | ConvertFrom-Json
+            return @($cached | ForEach-Object { $_ })
+        }
+        throw
+    }
     $brands = @($items | Where-Object type -eq 'dir' | ForEach-Object name | Sort-Object)
     New-Item -ItemType Directory -Force (Split-Path $cache) | Out-Null
     ConvertTo-Json -InputObject $brands | Set-Content $cache -Encoding UTF8
@@ -185,6 +218,13 @@ function Get-IrdbFileList([string]$Path, [int]$Depth = 0) {
             Get-IrdbFileList $item.path ($Depth + 1)
         }
     }
+}
+
+function Get-IrdbCachedBrandPath {
+    <# The local folder of an already-downloaded brand, or $null. Never touches the network. #>
+    param([string]$Category = 'TVs', [Parameter(Mandatory)][string]$Brand)
+    $dir = Join-Path $script:CacheDir "$Category\$Brand"
+    if ((Test-Path $dir) -and (Get-ChildItem $dir -Filter *.ir -ErrorAction SilentlyContinue | Select-Object -First 1)) { $dir }
 }
 
 function Sync-IrdbBrand {
