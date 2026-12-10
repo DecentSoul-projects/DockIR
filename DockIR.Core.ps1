@@ -1,0 +1,592 @@
+# DockIR.Core.ps1 - shared functions for DockIR (dot-source this file).
+#   - finds the IR blaster on a COM port and talks to its firmware
+#   - downloads IR codes from Flipper-IRDB on demand and caches them
+#   - parses Flipper .ir files and encodes them to raw mark/space timings
+#   - saves the configuration and installs/removes the logon agent
+# Works in Windows PowerShell 5.1 and PowerShell 7.
+
+$script:DockIRRoot    = $PSScriptRoot
+$script:IrdbRepo      = 'Lucaslhm/Flipper-IRDB'
+$script:IrdbBranch    = 'main'
+$script:DataDir       = Join-Path $env:LOCALAPPDATA 'DockIR'
+$script:CacheDir      = Join-Path $script:DataDir 'cache'
+$script:ConfigPath    = Join-Path $script:DataDir 'config.json'
+$script:TaskName      = 'DockIR'
+$script:KnownUsbVids  = @{
+    '303A' = 'Espressif native USB'
+    '10C4' = 'CP210x USB-serial'
+    '1A86' = 'CH34x USB-serial'
+    '0403' = 'FTDI USB-serial'
+}
+
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+
+# ---------------------------------------------------------------- board profiles
+
+$script:BoardProfiles = [ordered]@{
+    'M5Stack AtomS3 Lite'      = @{ Fqbn = 'esp32:esp32:esp32s3:CDCOnBoot=cdc'; Ir = 4;  Btn = 41; Rgb = 35 }
+    'M5Stack Atom Lite'        = @{ Fqbn = 'esp32:esp32:pico32';                Ir = 12; Btn = 39; Rgb = 27 }
+    'Generic ESP32-S3 (USB)'   = @{ Fqbn = 'esp32:esp32:esp32s3:CDCOnBoot=cdc'; Ir = 4;  Btn = 0;  Rgb = -1 }
+    'Generic ESP32 DevKit'     = @{ Fqbn = 'esp32:esp32:esp32';                 Ir = 4;  Btn = 0;  Rgb = -1 }
+}
+
+function Get-DockIRBoardProfiles { $script:BoardProfiles }
+
+# ---------------------------------------------------------------- serial device
+
+function Get-DockIRPorts {
+    <# Lists COM ports, flagging the USB chips ESP32 boards use. #>
+    Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'" -ErrorAction SilentlyContinue | ForEach-Object {
+        $port = [regex]::Match($_.Name, '\((COM\d+)\)').Groups[1].Value
+        $m = [regex]::Match([string]$_.PNPDeviceID, 'VID_([0-9A-F]{4})&PID_([0-9A-F]{4})')
+        $vid = if ($m.Success) { $m.Groups[1].Value } else { '' }
+        $prodId = if ($m.Success) { $m.Groups[2].Value } else { '' }
+        [pscustomobject]@{
+            Port      = $port
+            Name      = $_.Name
+            VidPid    = if ($vid) { "${vid}:$prodId" } else { '' }
+            Candidate = $script:KnownUsbVids.ContainsKey($vid)
+            Chip      = if ($script:KnownUsbVids.ContainsKey($vid)) { $script:KnownUsbVids[$vid] } else { '' }
+        }
+    } | Where-Object Port | Sort-Object @{ e = { -not $_.Candidate } }, Port
+}
+
+function Open-DockIRPort([string]$Port) {
+    $sp = New-Object System.IO.Ports.SerialPort $Port, 115200
+    $sp.NewLine     = "`n"
+    $sp.ReadTimeout = 3000
+    $sp.WriteTimeout = 3000
+    $sp.DtrEnable   = $true      # native-USB ESP32s only talk once DTR is set
+    $sp.RtsEnable   = $false
+    $sp.Open()
+    Start-Sleep -Milliseconds 300
+    $sp.DiscardInBuffer()
+    $sp
+}
+
+function Send-DockIRLine($SerialPort, [string]$Line, [int]$TimeoutMs = 3000) {
+    $SerialPort.ReadTimeout = $TimeoutMs
+    $SerialPort.WriteLine($Line)
+    try { $SerialPort.ReadLine().Trim() } catch { 'TIMEOUT' }
+}
+
+function Invoke-DockIRCommand {
+    <# Sends one or more command lines to the blaster; returns the replies. #>
+    param([Parameter(Mandatory)][string]$Port, [Parameter(Mandatory)][string[]]$Line, [int]$TimeoutMs = 3000)
+    $sp = $null
+    try {
+        $sp = Open-DockIRPort $Port
+        foreach ($l in $Line) { Send-DockIRLine $sp $l $TimeoutMs }
+    } catch {
+        "ERROR $($_.Exception.Message)"
+    } finally {
+        if ($sp -and $sp.IsOpen) { $sp.Close() }
+    }
+}
+
+function Test-DockIRDevice {
+    <# Returns the firmware version string ("DOCKIR 1.0") or $null. Retries for boards that reset on open. #>
+    param([Parameter(Mandatory)][string]$Port)
+    $sp = $null
+    try {
+        $sp = Open-DockIRPort $Port
+        for ($i = 0; $i -lt 3; $i++) {
+            $r = Send-DockIRLine $sp 'PING' 1000
+            if ($r -like 'DOCKIR*') { return $r }
+            Start-Sleep -Milliseconds 700
+            $sp.DiscardInBuffer()
+        }
+    } catch {
+    } finally {
+        if ($sp -and $sp.IsOpen) { $sp.Close() }
+    }
+    $null
+}
+
+function Find-DockIRDevice {
+    foreach ($p in (Get-DockIRPorts | Where-Object Candidate)) {
+        $v = Test-DockIRDevice -Port $p.Port
+        if ($v) { $p | Add-Member -NotePropertyName Firmware -NotePropertyValue $v -PassThru; return }
+    }
+}
+
+function Format-DockIRTimings($Signal) {
+    '{0} {1}' -f $Signal.Frequency, (($Signal.Timings | ForEach-Object { [int]$_ }) -join ' ')
+}
+
+function Send-DockIRSignal {
+    <# Sends encoded signals (objects with Frequency + Timings) in order, waiting GapMs between them. #>
+    param([Parameter(Mandatory)][string]$Port, [Parameter(Mandatory)][object[]]$Signal, [int]$GapMs = 1500)
+    $sp = $null
+    try {
+        $sp = Open-DockIRPort $Port
+        $first = $true
+        foreach ($s in $Signal) {
+            if (-not $first) { Start-Sleep -Milliseconds $GapMs }
+            $first = $false
+            $r = Send-DockIRLine $sp ('SEND ' + (Format-DockIRTimings $s))
+            if ($r -ne 'OK') { return "Blaster replied: $r" }
+        }
+        'OK'
+    } catch {
+        "ERROR $($_.Exception.Message)"
+    } finally {
+        if ($sp -and $sp.IsOpen) { $sp.Close() }
+    }
+}
+
+function Save-DockIRButtonSignal {
+    <# Stores one signal on the blaster so its physical button sends it. #>
+    param([Parameter(Mandatory)][string]$Port, [Parameter(Mandatory)]$Signal)
+    Invoke-DockIRCommand -Port $Port -Line ('SAVE ' + (Format-DockIRTimings $Signal))
+}
+
+# ---------------------------------------------------------------- Flipper-IRDB download
+
+function Invoke-GitHubApi([string]$Path) {
+    $uri = "https://api.github.com/repos/$script:IrdbRepo/contents/$Path`?ref=$script:IrdbBranch"
+    try {
+        # assign first: PS 5.1 emits a JSON array as one object; outputting the variable enumerates it
+        $r = Invoke-RestMethod -Uri $uri -Headers @{ 'User-Agent' = 'DockIR'; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 30
+        $r
+    } catch {
+        $code = $null
+        try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+        if ($code -eq 403 -or $code -eq 429) { throw 'GitHub rate limit reached (60 lookups per hour). Try again later - already downloaded brands still work offline.' }
+        throw "Could not reach GitHub: $($_.Exception.Message)"
+    }
+}
+
+function Get-IrdbCategories {
+    @('TVs', 'Projectors', 'Monitors', 'Soundbars', 'Audio_Receivers', 'Streaming_Devices')
+}
+
+function Get-IrdbBrands {
+    <# Brand folders for a category; cached for 7 days. #>
+    param([string]$Category = 'TVs', [switch]$Refresh)
+    $cache = Join-Path $script:CacheDir "$Category\_brands.json"
+    if (-not $Refresh -and (Test-Path $cache) -and ((Get-Item $cache).LastWriteTime -gt (Get-Date).AddDays(-7))) {
+        $cached = Get-Content $cache -Raw | ConvertFrom-Json   # PS 5.1: assign, then enumerate
+        return @($cached | ForEach-Object { $_ })
+    }
+    $items = Invoke-GitHubApi ([uri]::EscapeDataString($Category))
+    $brands = @($items | Where-Object type -eq 'dir' | ForEach-Object name | Sort-Object)
+    New-Item -ItemType Directory -Force (Split-Path $cache) | Out-Null
+    ConvertTo-Json -InputObject $brands | Set-Content $cache -Encoding UTF8
+    $brands
+}
+
+function Get-IrdbFileList([string]$Path, [int]$Depth = 0) {
+    $escaped = ($Path -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+    foreach ($item in @(Invoke-GitHubApi $escaped)) {
+        if ($item.type -eq 'file' -and $item.name -like '*.ir') {
+            [pscustomobject]@{ Path = $item.path; Url = $item.download_url }
+        } elseif ($item.type -eq 'dir' -and $Depth -lt 2) {
+            Get-IrdbFileList $item.path ($Depth + 1)
+        }
+    }
+}
+
+function Sync-IrdbBrand {
+    <# Downloads every .ir file for a brand into the cache (parallel). Returns the local folder. #>
+    param([string]$Category = 'TVs', [Parameter(Mandatory)][string]$Brand, [switch]$Refresh)
+    $dir = Join-Path $script:CacheDir "$Category\$Brand"
+    $stamp = Join-Path $dir '_complete'
+    if (-not $Refresh -and (Test-Path $stamp)) { return $dir }
+
+    $files = @(Get-IrdbFileList "$Category/$Brand")
+    if (-not $files.Count) { throw "No .ir files found for $Brand." }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromSeconds(60)
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd('DockIR')
+    $written = 0; $failed = 0
+    try {
+        $prefix = "$Category/$Brand/"
+        for ($i = 0; $i -lt $files.Count; $i += 16) {
+            $batch = @($files[$i..([Math]::Min($i + 15, $files.Count - 1))])
+            $tasks = @($batch | ForEach-Object { $client.GetStringAsync([uri]$_.Url) })
+            try { [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$tasks) } catch {}
+            for ($j = 0; $j -lt $batch.Count; $j++) {
+                if ($tasks[$j].Status -ne 'RanToCompletion') { $failed++; continue }
+                $rel = $batch[$j].Path.Substring($prefix.Length) -replace '[\\/]', '__'
+                [IO.File]::WriteAllText((Join-Path $dir $rel), $tasks[$j].Result)
+                $written++
+            }
+        }
+    } finally {
+        $client.Dispose()
+    }
+    if (-not $written) { throw "Could not download the $Brand codes. Check your internet connection." }
+    if (-not $failed) { Set-Content $stamp (Get-Date -Format o) }   # partial downloads are retried next time
+    $dir
+}
+
+# ---------------------------------------------------------------- .ir parsing + classification
+
+function ConvertFrom-FlipperIr {
+    <# Parses Flipper IR file text into signal objects. #>
+    param([Parameter(Mandatory)][string]$Text, [string]$Source = '')
+    $signals = New-Object System.Collections.Generic.List[object]
+    $cur = $null
+    $flush = {
+        if ($cur -and $cur.Contains('name') -and $cur.Contains('type')) {
+            $signals.Add([pscustomobject]@{
+                Name      = $cur['name']
+                Type      = $cur['type']
+                Protocol  = if ($cur.Contains('protocol')) { $cur['protocol'] } else { '' }
+                Address   = if ($cur.Contains('address')) { $cur['address'] } else { '' }
+                Command   = if ($cur.Contains('command')) { $cur['command'] } else { '' }
+                Frequency = if ($cur.Contains('frequency')) { [int]$cur['frequency'] } else { 38000 }
+                Data      = if ($cur.Contains('data')) { $cur['data'] } else { '' }
+                Source    = $Source
+            })
+        }
+    }
+    foreach ($raw in ($Text -split "`r?`n")) {
+        $line = $raw.Trim()
+        if ($line -eq '' -or $line.StartsWith('#')) { continue }
+        $i = $line.IndexOf(':')
+        if ($i -lt 1) { continue }
+        $key = $line.Substring(0, $i).Trim().ToLowerInvariant()
+        $val = $line.Substring($i + 1).Trim()
+        if ($key -eq 'name') { . $flush; $cur = @{} }
+        if ($null -eq $cur) { continue }
+        if ($key -eq 'data' -and $cur.Contains('data')) { $cur['data'] += " $val" } else { $cur[$key] = $val }
+    }
+    . $flush
+    $signals
+}
+
+function Get-IrSignalCategory([string]$Name) {
+    $n = $Name.ToLowerInvariant() -replace '[_\-\.]', ' '
+    $hd = [regex]::Match($n, 'hdmi\s*(\d)')
+    if ($hd.Success)                                     { return "HDMI $($hd.Groups[1].Value)" }
+    if ($n -match '(^|\s)(power|pwr)\s*on\b|^on$')       { return 'Power on' }
+    if ($n -match '(^|\s)(power|pwr)\s*off\b|^off$')     { return 'Power off' }
+    if ($n -match '^(power|pwr|power toggle|standby|on off|on/off)$') { return 'Power' }
+    if ($n -match '^(input|source|src|inputs|input select|av tv|tv av|tv/av|av/tv|input source|ext)$') { return 'Input/Source' }
+    if ($n -match 'input|source') { return 'Input (other)' }
+    'Other'
+}
+
+function Get-IrSignalKey($s) {
+    if ($s.Type -eq 'parsed') { return "$($s.Protocol)|$($s.Address)|$($s.Command)".ToUpperInvariant() }
+    'raw|' + $s.Frequency + '|' + $s.Data
+}
+
+function Get-IrdbSignals {
+    <# All signals in a downloaded brand folder (or one .ir file), de-duplicated, with how many remotes contain each. #>
+    param([Parameter(Mandatory)][string]$Path)
+    $files = if (Test-Path $Path -PathType Container) { Get-ChildItem $Path -Filter *.ir } else { Get-Item $Path }
+    $map = [ordered]@{}
+    foreach ($f in $files) {
+        $remote = [IO.Path]::GetFileNameWithoutExtension($f.Name) -replace '__', '/'
+        foreach ($s in (ConvertFrom-FlipperIr -Text ([IO.File]::ReadAllText($f.FullName)) -Source $remote)) {
+            $key = Get-IrSignalKey $s
+            if ($map.Contains($key)) {
+                $e = $map[$key]
+                if ($e.Remotes -notcontains $remote) { $e.Remotes += $remote }
+                if ($e.Category -eq 'Other') {
+                    $c = Get-IrSignalCategory $s.Name
+                    if ($c -ne 'Other') { $e.Category = $c; $e.Name = $s.Name }
+                }
+            } else {
+                $map[$key] = [pscustomobject]@{
+                    Category = Get-IrSignalCategory $s.Name
+                    Name     = $s.Name
+                    Protocol = if ($s.Type -eq 'raw') { 'RAW' } else { $s.Protocol }
+                    Code     = if ($s.Type -eq 'raw') { "$([math]::Round($s.Frequency / 1000))kHz, $(@($s.Data -split '\s+').Count) timings" } else { "addr $(($s.Address -replace ' 00 00 00$| 00 00$','').ToUpper()) cmd $(($s.Command -replace ' 00 00 00$| 00 00$','').ToUpper())" }
+                    Remotes  = @($remote)
+                    Signal   = $s
+                }
+            }
+        }
+    }
+    $map.Values | Sort-Object @{ e = { $_.Category -eq 'Other' } }, Category, @{ e = { -$_.Remotes.Count } }, Name
+}
+
+function Get-IrProtocols {
+    @('NEC', 'NECext', 'NEC42', 'NEC42ext', 'Samsung32', 'SIRC', 'SIRC15', 'SIRC20', 'RC5', 'RC5X', 'RC6', 'Kaseikyo', 'RCA', 'Pioneer')
+}
+
+function New-IrManualEntry {
+    <# Builds a list entry from a hand-typed code. Address/command are hex numbers, e.g. "07" / "C2" or "0x7F00". #>
+    param([Parameter(Mandatory)][string]$Protocol, [Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][string]$Command, [string]$Name = 'Manual code')
+    $toBytes = {
+        param($hex)
+        $h = ($hex.Trim() -replace '^0x', '' -replace '\s', '')
+        if ($h -notmatch '^[0-9A-Fa-f]{1,8}$') { throw "'$hex' is not a hex number." }
+        $v = [Convert]::ToUInt32($h, 16)
+        (0..3 | ForEach-Object { '{0:X2}' -f (($v -shr (8 * $_)) -band 0xFF) }) -join ' '
+    }
+    $sig = [pscustomobject]@{
+        Name = $Name; Type = 'parsed'; Protocol = $Protocol
+        Address = & $toBytes $Address; Command = & $toBytes $Command
+        Frequency = 38000; Data = ''; Source = 'manual'
+    }
+    [void](ConvertTo-IrTimings $sig)   # validate
+    [pscustomobject]@{
+        Category = Get-IrSignalCategory $Name
+        Name     = $Name
+        Protocol = $Protocol
+        Code     = "addr $($Address.ToUpper()) cmd $($Command.ToUpper())"
+        Remotes  = @('entered by hand')
+        Signal   = $sig
+    }
+}
+
+# ---------------------------------------------------------------- encoders (Flipper protocol definitions)
+
+function ConvertFrom-HexBytes([string]$Hex) {
+    [uint64]$v = 0
+    $bytes = @($Hex -split '\s+' | Where-Object { $_ } | ForEach-Object { [Convert]::ToByte($_, 16) })
+    for ($i = $bytes.Count - 1; $i -ge 0; $i--) { $v = ($v -shl 8) -bor $bytes[$i] }
+    $v
+}
+
+function Get-BitsLsb([uint64]$Value, [int]$Count) {
+    for ($i = 0; $i -lt $Count; $i++) { [int](($Value -shr $i) -band 1) }
+}
+
+function Get-BitsMsb([uint64]$Value, [int]$Count) {
+    for ($i = $Count - 1; $i -ge 0; $i--) { [int](($Value -shr $i) -band 1) }
+}
+
+function Get-BytesBitsLsb([byte[]]$Bytes, [int]$Count) {
+    $n = 0
+    foreach ($b in $Bytes) { for ($i = 0; $i -lt 8 -and $n -lt $Count; $i++, $n++) { [int](($b -shr $i) -band 1) } }
+}
+
+# Pulse-distance / pulse-width frame: preamble, bits, optional stop mark. Returns timings (mark first, ends on mark).
+function New-PdwmFrame([int]$PreMark, [int]$PreSpace, [int[]]$Bits, [int]$B1Mark, [int]$B1Space, [int]$B0Mark, [int]$B0Space) {
+    $t = New-Object System.Collections.Generic.List[int]
+    if ($PreMark) { $t.Add($PreMark); $t.Add($PreSpace) }
+    if ($B1Space -eq $B0Space) {
+        # pulse width (SIRC): mark carries the bit, fixed space between bits, ends on the last mark
+        for ($i = 0; $i -lt $Bits.Count; $i++) {
+            $t.Add($(if ($Bits[$i]) { $B1Mark } else { $B0Mark }))
+            if ($i -lt $Bits.Count - 1) { $t.Add($B1Space) }
+        }
+    } else {
+        # pulse distance (NEC, Samsung, Kaseikyo, ...): fixed mark, space carries the bit, then a stop mark
+        foreach ($b in $Bits) { $t.Add($(if ($b) { $B1Mark } else { $B0Mark })); $t.Add($(if ($b) { $B1Space } else { $B0Space })) }
+        $t.Add($B1Mark)
+    }
+    , $t.ToArray()
+}
+
+# Manchester: list of half-bit levels (1 = carrier on) -> merged timings starting with a mark.
+function ConvertFrom-HalfBits([System.Collections.Generic.List[object]]$Halves) {
+    $t = New-Object System.Collections.Generic.List[int]
+    $level = -1
+    foreach ($h in $Halves) {
+        $lv = $h[0]; $d = $h[1]
+        if ($t.Count -eq 0 -and $lv -eq 0) { continue }       # drop leading space
+        if ($lv -eq $level) { $t[$t.Count - 1] += $d } else { $t.Add($d); $level = $lv }
+    }
+    if ($t.Count % 2 -eq 0) { $t.RemoveAt($t.Count - 1) }     # drop trailing space
+    , $t.ToArray()
+}
+
+# Joins frames into one train with a fixed frame period (start-to-start) or fixed gap.
+function Join-IrFrames([object[]]$Frames, [int]$PeriodUs = 0, [int]$GapUs = 0) {
+    $t = New-Object System.Collections.Generic.List[int]
+    for ($i = 0; $i -lt $Frames.Count; $i++) {
+        $f = [int[]]$Frames[$i]
+        $t.AddRange($f)
+        if ($i -lt $Frames.Count - 1) {
+            $sum = ($f | Measure-Object -Sum).Sum
+            $gap = if ($PeriodUs) { [Math]::Max(5000, $PeriodUs - $sum) } else { $GapUs }
+            $t.Add([int]$gap)
+        }
+    }
+    , $t.ToArray()
+}
+
+function ConvertTo-IrTimings {
+    <# Encodes a parsed or raw Flipper signal to @{ Frequency; Timings }. Throws for unsupported protocols. #>
+    param([Parameter(Mandatory)]$Signal)
+    if ($Signal.Type -eq 'raw') {
+        $t = @($Signal.Data -split '\s+' | Where-Object { $_ } | ForEach-Object { [int][Math]::Abs([int]$_) })
+        if ($t.Count -gt 1000) { throw 'Raw signal too long for the blaster (over 1000 timings).' }
+        return [pscustomobject]@{ Frequency = [int]$Signal.Frequency; Timings = $t }
+    }
+
+    [uint64]$a = ConvertFrom-HexBytes $Signal.Address
+    [uint64]$c = ConvertFrom-HexBytes $Signal.Command
+    $freq = 38000
+    switch -Regex ($Signal.Protocol) {
+        '^NEC(ext)?$' {
+            if ($Signal.Protocol -eq 'NEC') {
+                $bytes = [byte[]]@(($a -band 0xFF), ((-bnot $a) -band 0xFF), ($c -band 0xFF), ((-bnot $c) -band 0xFF))
+            } else {
+                $bytes = [byte[]]@(($a -band 0xFF), (($a -shr 8) -band 0xFF), ($c -band 0xFF), (($c -shr 8) -band 0xFF))
+            }
+            $frame = New-PdwmFrame 9000 4500 @(Get-BytesBitsLsb $bytes 32) 560 1690 560 560
+            $repeat = [int[]]@(9000, 2250, 560)
+            $t = Join-IrFrames @($frame, $repeat) -PeriodUs 110000
+            break
+        }
+        '^NEC42(ext)?$' {
+            if ($Signal.Protocol -eq 'NEC42') {
+                $bits = @(Get-BitsLsb ($a -band 0x1FFF) 13) + @(Get-BitsLsb ((-bnot $a) -band 0x1FFF) 13) +
+                        @(Get-BitsLsb ($c -band 0xFF) 8) + @(Get-BitsLsb ((-bnot $c) -band 0xFF) 8)
+            } else {
+                $bits = @(Get-BitsLsb ($a -band 0x3FFFFFF) 26) + @(Get-BitsLsb ($c -band 0xFFFF) 16)
+            }
+            $frame = New-PdwmFrame 9000 4500 $bits 560 1690 560 560
+            $t = Join-IrFrames @($frame, [int[]]@(9000, 2250, 560)) -PeriodUs 110000
+            break
+        }
+        '^Samsung32$' {
+            $bytes = [byte[]]@(($a -band 0xFF), ($a -band 0xFF), ($c -band 0xFF), ((-bnot $c) -band 0xFF))
+            $frame = New-PdwmFrame 4500 4500 @(Get-BytesBitsLsb $bytes 32) 550 1650 550 550
+            $t = Join-IrFrames @($frame, $frame) -PeriodUs 108000
+            break
+        }
+        '^SIRC(15|20)?$' {
+            $freq = 40000
+            $abits = switch ($Signal.Protocol) { 'SIRC' { 5 } 'SIRC15' { 8 } 'SIRC20' { 13 } }
+            $bits = @(Get-BitsLsb ($c -band 0x7F) 7) + @(Get-BitsLsb $a $abits)
+            $frame = New-PdwmFrame 2400 600 $bits 1200 600 600 600
+            $t = Join-IrFrames @($frame, $frame, $frame) -PeriodUs 45000
+            break
+        }
+        '^RC5X?$' {
+            $freq = 36000
+            $h = 888
+            $s2 = if ($Signal.Protocol -eq 'RC5') { 1 } else { 0 }
+            $bits = @(1, $s2, 0) + @(Get-BitsMsb ($a -band 0x1F) 5) + @(Get-BitsMsb ($c -band 0x3F) 6)
+            $halves = New-Object System.Collections.Generic.List[object]
+            foreach ($b in $bits) {   # RC5: 1 = space then mark, 0 = mark then space
+                if ($b) { $halves.Add(@(0, $h)); $halves.Add(@(1, $h)) } else { $halves.Add(@(1, $h)); $halves.Add(@(0, $h)) }
+            }
+            $frame = ConvertFrom-HalfBits $halves
+            $t = Join-IrFrames @($frame, $frame) -PeriodUs 113778
+            break
+        }
+        '^RC6$' {
+            $freq = 36000
+            $h = 444
+            $halves = New-Object System.Collections.Generic.List[object]
+            $halves.Add(@(1, 2666)); $halves.Add(@(0, 889))
+            $add = { param($bit, $len) if ($bit) { $halves.Add(@(1, $len)); $halves.Add(@(0, $len)) } else { $halves.Add(@(0, $len)); $halves.Add(@(1, $len)) } }
+            & $add 1 $h                                   # start bit
+            foreach ($m in 0, 0, 0) { & $add $m $h }       # mode 0
+            & $add 0 ($h * 2)                             # toggle bit (double length)
+            foreach ($b in @(Get-BitsMsb ($a -band 0xFF) 8) + @(Get-BitsMsb ($c -band 0xFF) 8)) { & $add $b $h }
+            $frame = ConvertFrom-HalfBits $halves
+            $t = Join-IrFrames @($frame, $frame) -PeriodUs 106700
+            break
+        }
+        '^Kaseikyo$' {
+            $freq = 37000
+            $id = ($a -shr 24) -band 3; $vendor = ($a -shr 8) -band 0xFFFF
+            $g1 = ($a -shr 4) -band 0xF; $g2 = $a -band 0xF
+            $d0 = $vendor -band 0xFF; $d1 = ($vendor -shr 8) -band 0xFF
+            $vp = $d0 -bxor $d1; $vp = ($vp -band 0xF) -bxor ($vp -shr 4)
+            $d2 = ($vp -band 0xF) -bor ($g1 -shl 4)
+            $d3 = ($g2 -band 0xF) -bor (($c -band 0xF) -shl 4)
+            $d4 = (($id -shl 6) -bor ($c -shr 4)) -band 0xFF
+            $d5 = $d2 -bxor $d3 -bxor $d4
+            $bytes = [byte[]]@($d0, $d1, $d2, $d3, $d4, $d5)
+            $frame = New-PdwmFrame 3456 1728 @(Get-BytesBitsLsb $bytes 48) 432 1296 432 432
+            $t = Join-IrFrames @($frame, $frame) -PeriodUs 130000
+            break
+        }
+        '^RCA$' {
+            $v = ($a -band 0xF) -bor (($c -band 0xFF) -shl 4) -bor (((-bnot $a) -band 0xF) -shl 12) -bor (((-bnot $c) -band 0xFF) -shl 16)
+            $frame = New-PdwmFrame 4000 4000 @(Get-BitsLsb $v 24) 500 2000 500 1000
+            $t = Join-IrFrames @($frame, $frame) -GapUs 8000
+            break
+        }
+        '^Pioneer$' {
+            $freq = 40000
+            $bytes = [byte[]]@(($a -band 0xFF), ((-bnot $a) -band 0xFF), ($c -band 0xFF), ((-bnot $c) -band 0xFF), 0)
+            $frame = New-PdwmFrame 8500 4225 @(Get-BytesBitsLsb $bytes 33) 500 1500 500 500
+            $t = Join-IrFrames @($frame, $frame) -GapUs 26000
+            break
+        }
+        default { throw "Protocol '$($Signal.Protocol)' is not supported yet." }
+    }
+    [pscustomobject]@{ Frequency = $freq; Timings = [int[]]$t }
+}
+
+# ---------------------------------------------------------------- config + agent install
+
+function Get-DockIRConfig {
+    if (Test-Path $script:ConfigPath) { Get-Content $script:ConfigPath -Raw | ConvertFrom-Json }
+}
+
+function Save-DockIRConfig($Config) {
+    New-Item -ItemType Directory -Force $script:DataDir | Out-Null
+    $Config | ConvertTo-Json -Depth 8 | Set-Content $script:ConfigPath -Encoding UTF8
+}
+
+function Install-DockIRAgent {
+    <# Copies the agent to %LOCALAPPDATA%\DockIR and registers a per-user logon task. No admin needed. #>
+    New-Item -ItemType Directory -Force $script:DataDir | Out-Null
+    $agent = Join-Path $script:DataDir 'DockIR-Agent.ps1'
+    Copy-Item (Join-Path $script:DockIRRoot 'DockIR-Agent.ps1') $agent -Force
+
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agent`""
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
+                    -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    Stop-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
+        -Description 'DockIR: sends TV IR commands when the handheld is docked' -Force | Out-Null
+    Start-ScheduledTask -TaskName $script:TaskName
+}
+
+function Uninstall-DockIRAgent {
+    Stop-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $script:TaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Get-DockIRAgentState {
+    $t = Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+    if ($t) { [string]$t.State } else { 'Not installed' }
+}
+
+# ---------------------------------------------------------------- firmware flashing (arduino-cli)
+
+function Get-ArduinoCli {
+    $c = Get-Command arduino-cli -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    $p = Join-Path $env:ProgramFiles 'Arduino CLI\arduino-cli.exe'
+    if (Test-Path $p) { return $p }
+    $null
+}
+
+function Install-DockIRFirmware {
+    <# Installs arduino-cli + ESP32 core if needed, then builds and uploads the firmware. Writes progress to the console. #>
+    param([Parameter(Mandatory)][string]$Port, [string]$Board = 'M5Stack AtomS3 Lite')
+    $bp = $script:BoardProfiles[$Board]
+    if (-not $bp) { throw "Unknown board '$Board'." }
+
+    $cli = Get-ArduinoCli
+    if (-not $cli) {
+        Write-Host 'Installing Arduino CLI (winget)...' -ForegroundColor Cyan
+        winget install --id ArduinoSA.CLI -e --accept-source-agreements --accept-package-agreements --disable-interactivity
+        $cli = Get-ArduinoCli
+        if (-not $cli) { throw 'Arduino CLI install failed. Install it from https://arduino.github.io/arduino-cli/ and retry.' }
+    }
+    $installed = & $cli core list 2>$null | Select-String '^esp32:esp32\s'
+    if (-not $installed) {
+        Write-Host 'Installing ESP32 board support (one-time, a few hundred MB)...' -ForegroundColor Cyan
+        & $cli core update-index
+        & $cli core install esp32:esp32
+        if ($LASTEXITCODE) { throw 'ESP32 core install failed.' }
+    }
+    $sketch = Join-Path $script:DockIRRoot 'firmware\DockIR'
+    $flags = "compiler.cpp.extra_flags=-DDOCKIR_IR_PIN=$($bp.Ir) -DDOCKIR_BTN_PIN=$($bp.Btn) -DDOCKIR_RGB_PIN=$($bp.Rgb)"
+    Write-Host "Building firmware for $Board and uploading to $Port..." -ForegroundColor Cyan
+    & $cli compile --fqbn $bp.Fqbn --build-property $flags --upload -p $Port $sketch
+    if ($LASTEXITCODE) { throw "Build or upload failed. If the upload step failed, hold the board's button while plugging it in (download mode) and try again." }
+}

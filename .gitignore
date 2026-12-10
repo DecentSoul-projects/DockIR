@@ -1,0 +1,6 @@
+# Arduino build output
+build/
+*.bin
+*.elf
+# local test files
+*.log
