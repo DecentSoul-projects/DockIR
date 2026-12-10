@@ -153,11 +153,29 @@ function Join-DockIRSteps {
 }
 
 function Get-DockIRButtonInfo {
-    <# Returns the number of timings stored for the blaster's button, or $null if unknown. #>
+    <# Returns @{ Press = n; Hold = n } timings stored for the blaster's button (Hold is $null on firmware 1.0), or $null. #>
     param([Parameter(Mandatory)][string]$Port)
-    $r = Invoke-DockIRCommand -Port $Port -Line 'INFO'
-    $m = [regex]::Match([string]$r, 'SAVED (\d+)')
-    if ($m.Success) { [int]$m.Groups[1].Value }
+    $r = [string](Invoke-DockIRCommand -Port $Port -Line 'INFO')
+    $m = [regex]::Match($r, 'SAVED (\d+)(?: HOLD (\d+))?')
+    if (-not $m.Success) { return $null }
+    [pscustomobject]@{
+        Press = [int]$m.Groups[1].Value
+        Hold  = if ($m.Groups[2].Success) { [int]$m.Groups[2].Value } else { $null }
+    }
+}
+
+function Test-DockIRFirmwareAtLeast([string]$Firmware, [string]$Version) {
+    $m = [regex]::Match([string]$Firmware, 'DOCKIR (\d+\.\d+)')
+    $m.Success -and ([version]$m.Groups[1].Value -ge [version]$Version)
+}
+
+function Set-DockIRButton {
+    <# Writes (or clears, when Steps is empty) the codes for a button press or hold. #>
+    param([Parameter(Mandatory)][string]$Port, [ValidateSet('Press', 'Hold')][string]$Action = 'Press', [object[]]$Steps = @(), [int]$GapMs = 1500)
+    $suffix = if ($Action -eq 'Hold') { 'HOLD' } else { '' }
+    if (-not @($Steps).Count) { return Invoke-DockIRCommand -Port $Port -Line "CLEAR$suffix" }
+    $sig = Join-DockIRSteps -Steps $Steps -GapMs $GapMs
+    Invoke-DockIRCommand -Port $Port -Line ("SAVE$suffix " + (Format-DockIRTimings $sig))
 }
 
 function Save-DockIRButtonSignal {
