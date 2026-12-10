@@ -7,6 +7,10 @@ Windows handheld (Legion Go, ROG Ally, Steam Deck running Windows, and others), 
 blaster appear. A small background agent then tells it to send your TV's "HDMI 3" (or any other)
 IR code.
 
+![How DockIR works: the handheld docks, the IR blaster on the dock's USB port sends the code, and the TV switches to HDMI 3](docs/how-it-works.svg)
+
+![The DockIR setup window](docs/app.png)
+
 - Setup is a point-and-click PowerShell GUI, so there is nothing to compile by hand.
 - IR codes are **downloaded on demand** from [Flipper-IRDB](https://github.com/Lucaslhm/Flipper-IRDB):
   122+ TV brands, plus projectors, soundbars, receivers and more.
@@ -16,6 +20,8 @@ IR code.
 - No admin rights, no cloud, no Home Assistant. The agent is a per-user logon task.
 
 ## Hardware
+
+![M5Stack AtomS3 Lite: IR LED on G4, button on G41, RGB LED on G35, USB-C, Grove port on G1/G2, and reset button](docs/atoms3-lite.svg)
 
 | Part | Notes |
 |---|---|

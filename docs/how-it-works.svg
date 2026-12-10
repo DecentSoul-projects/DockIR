@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 696" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#a855f7"/></marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#59636e"/></marker>
+    <linearGradient id="scr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1e3a8a"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+    <linearGradient id="tvs" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#334155"/></linearGradient>
+  </defs>
+  <rect width="960" height="696" rx="16" fill="#f6f8fa"/>
+  <text x="32" y="46" font-size="24" font-weight="700" fill="#1f2328">How DockIR works</text>
+
+  <!-- ===== TV (background) ===== -->
+  <rect x="560" y="388" width="70" height="26" fill="#343a40"/>
+  <rect x="510" y="410" width="170" height="10" rx="5" fill="#343a40"/>
+  <rect x="250" y="66" width="660" height="330" rx="12" fill="#1f2328"/>
+  <rect x="264" y="80" width="632" height="300" rx="4" fill="url(#tvs)"/>
+  <rect x="742" y="100" width="134" height="40" rx="8" fill="#1f6feb"/>
+  <text x="809" y="127" font-size="20" fill="#fff" text-anchor="middle" font-weight="700">HDMI 3</text>
+  <text x="809" y="166" font-size="15" fill="#cbd5e1" text-anchor="middle">Switches input</text>
+  <text x="809" y="186" font-size="15" fill="#cbd5e1" text-anchor="middle">automatically</text>
+  <circle cx="880" cy="388" r="3.5" fill="#ef4444"/>
+  <rect x="842" y="34" width="48" height="24" rx="12" fill="#fff" stroke="#d0d7de"/>
+  <text x="866" y="51" font-size="14" fill="#1f2328" text-anchor="middle" font-weight="700">TV</text>
+
+  <!-- floor -->
+  <line x1="40" y1="420" x2="920" y2="420" stroke="#d0d7de" stroke-width="2"/>
+
+  <!-- HDMI cable on the floor: dock to TV -->
+  <path d="M396 420 C 420 482, 650 482, 640 418" stroke="#868e96" stroke-width="5" fill="none" stroke-linecap="round"/>
+  <rect x="560" y="458" width="200" height="22" rx="11" fill="#fff" stroke="#d0d7de"/>
+  <text x="660" y="474" font-size="12" fill="#59636e" text-anchor="middle">HDMI from the dock to the TV</text>
+
+  <!-- ===== USB-C cable: dock to the handheld's top-left port ===== -->
+  <path d="M150 226 C 150 160, 52 170, 58 270 S 96 400, 122 404" stroke="#343a40" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <rect x="143" y="222" width="14" height="22" rx="3" fill="#868e96"/>
+  <rect x="34" y="176" width="64" height="24" rx="12" fill="#fff" stroke="#d0d7de"/>
+  <text x="66" y="193" font-size="13" fill="#1f2328" text-anchor="middle" font-weight="700">USB-C</text>
+
+  <!-- ===== handheld (foreground) ===== -->
+  <g transform="translate(40 66) scale(1.1)">
+    <path d="M70 200 q0 -40 40 -40 h170 q40 0 40 40 v50 q0 40 -32 44 q-26 3 -40 -14 h-106 q-14 17 -40 14 q-32 -4 -32 -44 z" fill="#2b2f33"/>
+    <rect x="118" y="172" width="154" height="92" rx="6" fill="url(#scr)"/>
+    <text x="195" y="224" font-size="14" fill="#fff" text-anchor="middle" font-weight="600">Windows</text>
+    <circle cx="94" cy="214" r="11" fill="#495057"/><circle cx="296" cy="236" r="11" fill="#495057"/>
+    <g fill="#495057"><circle cx="292" cy="196" r="4"/><circle cx="300" cy="204" r="4"/><circle cx="284" cy="204" r="4"/><circle cx="292" cy="212" r="4"/></g>
+    <rect x="90" y="238" width="14" height="4" rx="2" fill="#495057"/><rect x="95" y="233" width="4" height="14" rx="2" fill="#495057"/>
+  </g>
+  <rect x="180" y="200" width="150" height="24" rx="12" fill="#fff" stroke="#d0d7de"/>
+  <text x="255" y="217" font-size="13" fill="#1f2328" text-anchor="middle" font-weight="700">Windows handheld</text>
+
+  <!-- ===== dock (foreground, in front of the handheld's lower edge) ===== -->
+  <path d="M100 420 L122 362 L392 362 L414 420 Z" fill="#495057"/>
+  <rect x="128" y="356" width="258" height="12" rx="4" fill="#343a40"/>
+  <text x="257" y="402" font-size="14" fill="#e9ecef" text-anchor="middle" font-weight="600">Dock</text>
+
+  <!-- ===== IR blaster on a dock USB port ===== -->
+  <path d="M410 408 C 424 408 430 404 440 404" stroke="#343a40" stroke-width="5" fill="none"/>
+  <rect x="440" y="386" width="44" height="34" rx="9" fill="#fff" stroke="#adb5bd" stroke-width="2"/>
+  <rect x="448" y="394" width="28" height="20" rx="5" fill="#f1f3f5" stroke="#ced4da"/>
+  <circle cx="484" cy="400" r="3.5" fill="#a855f7"/>
+  <g stroke="#a855f7" stroke-width="3" fill="none" stroke-linecap="round">
+    <path d="M498 390 q9 10 0 20" opacity=".9"/><path d="M510 382 q16 18 0 36" opacity=".7"/>
+  </g>
+  <path d="M526 398 L 860 390" stroke="#a855f7" stroke-width="2.5" stroke-dasharray="7 6" marker-end="url(#arr)"/>
+  <rect x="640" y="356" width="76" height="22" rx="11" fill="#fff" stroke="#e9d5ff"/>
+  <text x="678" y="372" font-size="12" fill="#7e22ce" text-anchor="middle" font-weight="600">infrared</text>
+  <rect x="394" y="428" width="138" height="40" rx="10" fill="#fff" stroke="#d0d7de"/>
+  <text x="463" y="445" font-size="13" fill="#1f2328" text-anchor="middle" font-weight="700">IR blaster</text>
+  <text x="463" y="461" font-size="11" fill="#59636e" text-anchor="middle">AtomS3 Lite on the dock</text>
+
+  <!-- ===== steps ===== -->
+  <g transform="translate(0 56)" font-size="13" fill="#1f2328">
+    <g>
+      <rect x="32" y="452" width="168" height="120" rx="10" fill="#fff" stroke="#d0d7de"/>
+      <circle cx="56" cy="476" r="13" fill="#1f6feb"/><text x="56" y="481" fill="#fff" text-anchor="middle" font-weight="700">1</text>
+      <text x="78" y="481" font-weight="700">You dock</text>
+      <text x="46" y="508" fill="#59636e">The dock powers the</text><text x="46" y="526" fill="#59636e">blaster, and its USB</text><text x="46" y="544" fill="#59636e">serial port appears.</text>
+    </g>
+    <g>
+      <rect x="216" y="452" width="168" height="120" rx="10" fill="#fff" stroke="#d0d7de"/>
+      <circle cx="240" cy="476" r="13" fill="#1f6feb"/><text x="240" y="481" fill="#fff" text-anchor="middle" font-weight="700">2</text>
+      <text x="262" y="481" font-weight="700">Agent notices</text>
+      <text x="230" y="508" fill="#59636e">DockIR-Agent.ps1 runs</text><text x="230" y="526" fill="#59636e">from a logon task and</text><text x="230" y="544" fill="#59636e">sees the port appear.</text>
+    </g>
+    <g>
+      <rect x="400" y="452" width="168" height="120" rx="10" fill="#fff" stroke="#d0d7de"/>
+      <circle cx="424" cy="476" r="13" fill="#1f6feb"/><text x="424" y="481" fill="#fff" text-anchor="middle" font-weight="700">3</text>
+      <text x="446" y="481" font-weight="700">Waits, then sends</text>
+      <text x="414" y="508" fill="#59636e">After your delay, it</text><text x="414" y="526" fill="#59636e">sends the IR timings</text><text x="414" y="544" fill="#59636e">to the blaster over USB.</text>
+    </g>
+    <g>
+      <rect x="584" y="452" width="168" height="120" rx="10" fill="#fff" stroke="#d0d7de"/>
+      <circle cx="608" cy="476" r="13" fill="#1f6feb"/><text x="608" y="481" fill="#fff" text-anchor="middle" font-weight="700">4</text>
+      <text x="630" y="481" font-weight="700">Blaster flashes</text>
+      <text x="598" y="508" fill="#59636e">The firmware plays the</text><text x="598" y="526" fill="#59636e">code on a 38 kHz IR</text><text x="598" y="544" fill="#59636e">carrier.</text>
+    </g>
+    <g>
+      <rect x="768" y="452" width="160" height="120" rx="10" fill="#fff" stroke="#d0d7de"/>
+      <circle cx="792" cy="476" r="13" fill="#16a34a"/><text x="792" y="481" fill="#fff" text-anchor="middle" font-weight="700">5</text>
+      <text x="814" y="481" font-weight="700">TV switches</text>
+      <text x="782" y="508" fill="#59636e">The TV changes to the</text><text x="782" y="526" fill="#59636e">input you picked, e.g.</text><text x="782" y="544" fill="#59636e">HDMI 3.</text>
+    </g>
+    <g stroke="#59636e" stroke-width="1.5" marker-end="url(#arrG)"><line x1="200" y1="512" x2="214" y2="512"/><line x1="384" y1="512" x2="398" y2="512"/><line x1="568" y1="512" x2="582" y2="512"/><line x1="752" y1="512" x2="766" y2="512"/></g>
+  </g>
+  <text x="32" y="660" font-size="13" fill="#59636e">Setup (once): the DockIR window downloads your TV's codes from Flipper-IRDB, you test and pick them, and Save and apply</text>
+  <text x="32" y="678" font-size="13" fill="#59636e">registers the logon task. The blaster's button works on its own: press or hold sends the codes stored on it.</text>
+</svg>

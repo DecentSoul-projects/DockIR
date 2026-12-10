@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7"><circle cx="5" cy="5" r="4" fill="#1f6feb"/></marker>
+    <linearGradient id="shell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e9ecef"/></linearGradient>
+    <linearGradient id="btn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbfbfb"/><stop offset="1" stop-color="#eef0f2"/></linearGradient>
+  </defs>
+  <rect width="900" height="560" rx="16" fill="#f6f8fa"/>
+  <text x="32" y="48" font-size="26" font-weight="700" fill="#1f2328">M5Stack AtomS3 Lite</text>
+  <text x="32" y="74" font-size="15" fill="#59636e">ESP32-S3 · 24 × 24 × 9.5 mm · about $15 · the recommended DockIR blaster</text>
+
+  <!-- top view -->
+  <text x="450" y="112" font-size="13" fill="#59636e" text-anchor="end">TOP</text>
+  <rect x="210" y="124" width="240" height="240" rx="34" fill="url(#shell)" stroke="#adb5bd" stroke-width="2"/>
+  <rect x="236" y="168" width="188" height="172" rx="20" fill="url(#btn)" stroke="#ced4da" stroke-width="2"/>
+  <rect x="312" y="300" width="36" height="5" rx="2.5" fill="#d0d7de"/>
+  <circle cx="330" cy="302" r="10" fill="#4ade80" opacity=".35"/>
+  <rect x="310" y="136" width="40" height="14" rx="7" fill="#343a40"/>
+  <circle cx="330" cy="143" r="4.5" fill="#a855f7"/>
+  <!-- IR rays -->
+  <g stroke="#a855f7" stroke-width="2.5" fill="none" stroke-linecap="round" opacity=".8">
+    <path d="M316 116 q14 -16 28 0"/><path d="M306 104 q24 -26 48 0"/>
+  </g>
+  <!-- edge stub showing USB side -->
+  <rect x="278" y="362" width="104" height="10" rx="3" fill="#ced4da"/>
+
+  <!-- side view (USB-C edge) -->
+  <text x="330" y="420" font-size="13" fill="#59636e" text-anchor="middle">EDGE WITH USB-C</text>
+  <rect x="210" y="432" width="240" height="94" rx="20" fill="url(#shell)" stroke="#adb5bd" stroke-width="2"/>
+  <rect x="290" y="465" width="80" height="28" rx="14" fill="#343a40"/><rect x="304" y="475" width="52" height="8" rx="4" fill="#868e96"/>
+  <rect x="392" y="462" width="40" height="34" rx="4" fill="#e9ecef" stroke="#868e96" stroke-width="2"/>
+  <g fill="#868e96"><rect x="398" y="470" width="4" height="10"/><rect x="406" y="470" width="4" height="10"/><rect x="414" y="470" width="4" height="10"/><rect x="422" y="470" width="4" height="10"/></g>
+  <rect x="196" y="466" width="16" height="26" rx="4" fill="#ced4da" stroke="#868e96" stroke-width="1.5"/>
+
+  <!-- callouts left -->
+  <g font-size="15" fill="#1f2328">
+    <line x1="330" y1="143" x2="80" y2="143" stroke="#1f6feb" stroke-width="1.5" marker-start="url(#dot)"/>
+    <text x="32" y="128" font-weight="700">IR LED · G4</text>
+    <text x="32" y="164" font-size="13" fill="#59636e">Sends the TV codes.</text>
+    <text x="32" y="181" font-size="13" fill="#59636e">Reach about 1-2 m.</text>
+
+    <line x1="260" y1="250" x2="80" y2="250" stroke="#1f6feb" stroke-width="1.5" marker-start="url(#dot)"/>
+    <text x="32" y="236" font-weight="700">Button · G41</text>
+    <text x="32" y="271" font-size="13" fill="#59636e">Press or hold (1 s) to send</text>
+    <text x="32" y="288" font-size="13" fill="#59636e">the codes stored on it.</text>
+
+    <line x1="204" y1="479" x2="80" y2="479" stroke="#1f6feb" stroke-width="1.5" marker-start="url(#dot)"/>
+    <text x="32" y="465" font-weight="700">Reset</text>
+    <text x="32" y="500" font-size="13" fill="#59636e">Hold while plugging in</text>
+    <text x="32" y="517" font-size="13" fill="#59636e">to force upload mode.</text>
+  </g>
+
+  <!-- callouts right -->
+  <g font-size="15" fill="#1f2328">
+    <line x1="340" y1="302" x2="560" y2="230" stroke="#1f6feb" stroke-width="1.5" marker-start="url(#dot)"/>
+    <text x="572" y="218" font-weight="700">RGB LED · G35 (under the button)</text>
+    <text x="572" y="240" font-size="13" fill="#59636e"><tspan fill="#2563eb" font-weight="700">Blue</tspan> blink: started up</text>
+    <text x="572" y="258" font-size="13" fill="#59636e"><tspan fill="#16a34a" font-weight="700">Green</tspan>: sending a code</text>
+    <text x="572" y="276" font-size="13" fill="#59636e"><tspan fill="#dc2626" font-weight="700">Red</tspan> blink: no code stored for the button</text>
+
+    <line x1="330" y1="479" x2="560" y2="392" stroke="#1f6feb" stroke-width="1.5" marker-start="url(#dot)"/>
+    <text x="572" y="370" font-weight="700">USB-C</text>
+    <text x="572" y="392" font-size="13" fill="#59636e">Power and USB serial to the PC.</text>
+    <text x="572" y="410" font-size="13" fill="#59636e">Plug it into a port on the dock.</text>
+
+    <line x1="412" y1="479" x2="560" y2="470" stroke="#1f6feb" stroke-width="1.5" marker-start="url(#dot)"/>
+    <text x="572" y="458" font-weight="700">Grove port (HY2.0-4P) · G1 / G2</text>
+    <text x="572" y="480" font-size="13" fill="#59636e">Optional IR emitter cable on G2 for</text>
+    <text x="572" y="498" font-size="13" fill="#59636e">longer range. Set IR LED pin to 2.</text>
+  </g>
+
+  <g font-size="13" fill="#59636e">
+    <text x="572" y="112" font-weight="700" fill="#1f2328" font-size="15">Inside</text>
+    <text x="572" y="134">ESP32-S3 with 8 MB flash. DockIR firmware</text>
+    <text x="572" y="152">stores the button codes in its memory, so the</text>
+    <text x="572" y="170">button works with no PC software running.</text>
+  </g>
+</svg>
