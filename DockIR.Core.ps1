@@ -591,7 +591,15 @@ function Install-DockIRAgent {
     Copy-Item (Join-Path $script:DockIRRoot 'DockIR-Agent.ps1') $agent -Force
 
     $user = "$env:USERDOMAIN\$env:USERNAME"
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agent`""
+    # Windows 11's default console (Windows Terminal) ignores -WindowStyle Hidden and leaves an empty
+    # window open, so run PowerShell inside a headless console host instead.
+    $psArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agent`""
+    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $action = if (Test-Path $conhost) {
+        New-ScheduledTaskAction -Execute $conhost -Argument "--headless powershell.exe $psArgs"
+    } else {
+        New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
+    }
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
                     -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
