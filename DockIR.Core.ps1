@@ -335,11 +335,44 @@ function Get-IrSignalKey($s) {
     'raw|' + $s.Frequency + '|' + $s.Data
 }
 
+# Power-on-only codes: unlike the usual power toggle, they never turn a TV off. Most remotes have no
+# such button, so the database rarely has them. Each is sent like a button held for about a second,
+# because a TV in standby can ignore a short press (confirmed on a Samsung).
+$script:PowerOnCodes = @{
+    Samsung = @{ Protocol = 'Samsung32'; Address = '07 00 00 00'; Command = '99 00 00 00'; Frames = 10 }   # 0xE0E09966 - tested
+    LG      = @{ Protocol = 'NEC';       Address = '04 00 00 00'; Command = 'C4 00 00 00'; Frames = 10 }   # 0x20DF23DC - LG manuals: "Only Power On"
+    Sony    = @{ Protocol = 'SIRC';      Address = '01 00 00 00'; Command = '2E 00 00 00'; Frames = 22 }   # 0x750 - in Flipper-IRDB and Tasmota's list
+    Vizio   = @{ Protocol = 'NEC';       Address = '04 00 00 00'; Command = '2A 00 00 00'; Frames = 10 }   # 0x20DF54AB - VF552XVT, from an installer forum; unconfirmed
+    TCL     = @{ Protocol = 'NECext';    Address = 'EA C7 00 00'; Command = '68 97 00 00'; Frames = 10 }   # 0x57E316E9 - Roku models only; unconfirmed
+}
+
+function Get-BuiltInSignals([string]$Category, [string]$Brand) {
+    <# Useful codes that remotes don't have, so the database usually doesn't either. #>
+    if ($Category -ne 'TVs' -or -not $script:PowerOnCodes.ContainsKey($Brand)) { return }
+    $c = $script:PowerOnCodes[$Brand]
+    [pscustomobject]@{
+        Name = 'Power on'; Type = 'parsed'; Protocol = $c.Protocol; Address = $c.Address; Command = $c.Command
+        Frequency = 38000; Data = ''; Source = 'DockIR built-in'; Frames = $c.Frames
+    }
+}
 function Get-IrdbSignals {
     <# All signals in a downloaded brand folder (or one .ir file), de-duplicated, with how many remotes contain each. #>
     param([Parameter(Mandatory)][string]$Path)
     $files = if (Test-Path $Path -PathType Container) { Get-ChildItem $Path -Filter *.ir } else { Get-Item $Path }
     $map = [ordered]@{}
+    if (Test-Path $Path -PathType Container) {
+        $dir = Get-Item $Path
+        foreach ($s in Get-BuiltInSignals $dir.Parent.Name $dir.Name) {
+            $map[(Get-IrSignalKey $s)] = [pscustomobject]@{
+                Category = Get-IrSignalCategory $s.Name
+                Name     = $s.Name
+                Protocol = $s.Protocol
+                Code     = "addr $($s.Address -replace ' 00 00 00$| 00 00$', '') cmd $($s.Command -replace ' 00 00 00$| 00 00$', '')"
+                Remotes  = @($s.Source)
+                Signal   = $s
+            }
+        }
+    }
     foreach ($f in $files) {
         $remote = [IO.Path]::GetFileNameWithoutExtension($f.Name) -replace '__', '/'
         foreach ($s in (ConvertFrom-FlipperIr -Text ([IO.File]::ReadAllText($f.FullName)) -Source $remote)) {
@@ -464,6 +497,16 @@ function Join-IrFrames([object[]]$Frames, [int]$PeriodUs = 0, [int]$GapUs = 0) {
     , $t.ToArray()
 }
 
+function New-HeldFrames($Signal, [int[]]$First, [int[]]$Repeat, [int]$Default) {
+    <# The frame list for one press. Remotes repeat while a button is held, and some codes (power on)
+       only register that way; Signal.Frames overrides the protocol's normal short-press count. #>
+    $n = if ($Signal.PSObject.Properties['Frames'] -and $Signal.Frames) { [int]$Signal.Frames } else { $Default }
+    $list = New-Object object[] $n
+    $list[0] = $First
+    for ($i = 1; $i -lt $n; $i++) { $list[$i] = $Repeat }
+    , $list
+}
+
 function ConvertTo-IrTimings {
     <# Encodes a parsed or raw Flipper signal to @{ Frequency; Timings }. Throws for unsupported protocols. #>
     param([Parameter(Mandatory)]$Signal)
@@ -485,7 +528,7 @@ function ConvertTo-IrTimings {
             }
             $frame = New-PdwmFrame 9000 4500 @(Get-BytesBitsLsb $bytes 32) 560 1690 560 560
             $repeat = [int[]]@(9000, 2250, 560)
-            $t = Join-IrFrames @($frame, $repeat) -PeriodUs 110000
+            $t = Join-IrFrames (New-HeldFrames $Signal $frame $repeat 2) -PeriodUs 110000
             break
         }
         '^NEC42(ext)?$' {
@@ -502,7 +545,7 @@ function ConvertTo-IrTimings {
         '^Samsung32$' {
             $bytes = [byte[]]@(($a -band 0xFF), ($a -band 0xFF), ($c -band 0xFF), ((-bnot $c) -band 0xFF))
             $frame = New-PdwmFrame 4500 4500 @(Get-BytesBitsLsb $bytes 32) 550 1650 550 550
-            $t = Join-IrFrames @($frame, $frame) -PeriodUs 108000
+            $t = Join-IrFrames (New-HeldFrames $Signal $frame $frame 2) -PeriodUs 108000
             break
         }
         '^SIRC(15|20)?$' {
@@ -510,7 +553,7 @@ function ConvertTo-IrTimings {
             $abits = switch ($Signal.Protocol) { 'SIRC' { 5 } 'SIRC15' { 8 } 'SIRC20' { 13 } }
             $bits = @(Get-BitsLsb ($c -band 0x7F) 7) + @(Get-BitsLsb $a $abits)
             $frame = New-PdwmFrame 2400 600 $bits 1200 600 600 600
-            $t = Join-IrFrames @($frame, $frame, $frame) -PeriodUs 45000
+            $t = Join-IrFrames (New-HeldFrames $Signal $frame $frame 3) -PeriodUs 45000
             break
         }
         '^RC5X?$' {
@@ -582,6 +625,44 @@ function Get-DockIRConfig {
 function Save-DockIRConfig($Config) {
     New-Item -ItemType Directory -Force $script:DataDir | Out-Null
     $Config | ConvertTo-Json -Depth 8 | Set-Content $script:ConfigPath -Encoding UTF8
+}
+
+function New-DockIRShortcut {
+    <# Puts (or refreshes) a DockIR shortcut on the desktop. Returns its path. #>
+    param([string]$Folder = [Environment]::GetFolderPath('Desktop'))
+    $path = Join-Path $Folder 'DockIR.lnk'
+    $psArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $script:DockIRRoot 'DockIR.ps1')`""
+    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+    if (Test-Path $conhost) {
+        $lnk.TargetPath = $conhost
+        $lnk.Arguments = "--headless powershell.exe $psArgs"      # no console window, see Install-DockIRAgent
+    } else {
+        $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $lnk.Arguments = $psArgs
+    }
+    $lnk.WorkingDirectory = $script:DockIRRoot
+    $lnk.IconLocation = "$(Join-Path $script:DockIRRoot 'DockIR.ico'),0"
+    $lnk.Description = 'DockIR - TV control for docked handhelds'
+    $lnk.Save()
+    $path
+}
+
+function Update-DockIRShortcut {
+    <# Called when the window opens: adds the desktop shortcut the first time, and re-points it if DockIR
+       was moved or updated in a new folder. A shortcut the user deleted is not put back.
+       Returns the path only when the shortcut was newly added. #>
+    param([string]$Folder = [Environment]::GetFolderPath('Desktop'), [string]$Marker = (Join-Path $script:DataDir 'shortcut-added'))
+    if ($script:DockIRRoot -like "$([IO.Path]::GetTempPath().TrimEnd('\'))\*") { return }      # opened from inside the zip
+    $path = Join-Path $Folder 'DockIR.lnk'
+    if (Test-Path $path) {
+        $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+        if ($lnk.WorkingDirectory -ne $script:DockIRRoot) { [void](New-DockIRShortcut -Folder $Folder) }
+    } elseif (-not (Test-Path $Marker)) {
+        New-DockIRShortcut -Folder $Folder
+    }
+    New-Item -ItemType Directory -Force (Split-Path $Marker) | Out-Null
+    [IO.File]::WriteAllText($Marker, '')
 }
 
 function Install-DockIRAgent {

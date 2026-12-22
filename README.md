@@ -35,7 +35,8 @@ Other ESP32 boards work too: the GUI has profiles for the M5Stack Atom Lite, a g
 
 1. Download this repository (**Code → Download ZIP**) and unzip it.
 2. Plug the AtomS3 Lite into the PC.
-3. Double-click **`DockIR.cmd`**.
+3. Double-click **`DockIR.cmd`**. The first time it opens, it puts a **DockIR** shortcut on your desktop, so you can use that from then on.
+   Keep the unzipped folder, because the shortcut points to it. To add the shortcut again later, use **More... -> Put a DockIR shortcut on the desktop**.
 4. **Blaster** tab: check that the right port is selected at the top, then click **Install / update firmware**.
    The first time, this installs Arduino CLI and ESP32 support, which takes a few minutes. The top bar should then read *Connected - DockIR firmware*.
 5. **Setup** tab: pick your brand and click **Load codes**. Select a code and click **Test** (or double-click it) until your TV reacts.
@@ -70,6 +71,25 @@ Nothing is installed until you click **Save and apply**. Then DockIR:
 
 If **On hold** is empty, a press sends the **On press** codes right away. If **On hold** has codes, a short press sends **On press** when you
 let go, and holding for 1 second sends **On hold**. Hold needs firmware 1.1 or later; the top bar tells you if yours needs an update.
+
+### Turning the TV on, without turning it off
+
+A normal power button is a toggle: if the TV is already on, it turns it off. DockIR has built-in **Power on** codes that only turn the TV on.
+They're in the code list when you load one of these brands, and they fill in the **Power on** button on the Remote tab:
+
+| Brand | Code | Status |
+|---|---|---|
+| Samsung | Samsung32 `07` / `99` | Tested on a TV |
+| Sony | SIRC `01` / `2E` | Found on real Sony remotes in the database; not tested with DockIR |
+| LG | NEC `04` / `C4` | Listed in LG manuals as "Only Power On"; not tested with DockIR |
+| Vizio | NEC `04` / `2A` | From a single source for one older model; not tested |
+| TCL (Roku models) | NECext `EA C7` / `68 97` | From a single source; not tested. Some owners report it doesn't work when the TV is fully off |
+
+TCL's Google TV and Android models don't seem to have one. Their **Home** button is reported to wake the TV without turning it off, so try that instead.
+
+To test yours, turn the TV off, wait 15 seconds, and click **Power on** on the Remote tab. Then click it again: the TV should stay on.
+To use it when docking, put it first in **When docked** and set **Gap between codes** to about 8000 ms, so the TV has time to start before the HDMI code.
+If you try one that isn't marked as tested, please open an issue and say how it went.
 
 ### My TV brand has no "HDMI 3" code
 
@@ -120,7 +140,7 @@ Kaseikyo (Panasonic), RCA, Pioneer, and raw captures.
 
 ## Uninstall
 
-Untick **Send codes when docked** and click **Save and apply**. This removes the scheduled task. Then delete `%LOCALAPPDATA%\DockIR`.
+Untick **Send codes when docked** and click **Save and apply**. This removes the scheduled task. Then delete `%LOCALAPPDATA%\DockIR` and the desktop shortcut.
 
 ## Files
 

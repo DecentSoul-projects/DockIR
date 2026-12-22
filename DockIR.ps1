@@ -236,6 +236,7 @@ $miManual = $menuMore.Items.Add('Enter a code by hand...')
 [void]$menuMore.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $miCat = New-Object System.Windows.Forms.ToolStripMenuItem 'Device type'
 [void]$menuMore.Items.Add($miCat)
+$miShortcut = $menuMore.Items.Add('Put a DockIR shortcut on the desktop')
 foreach ($c in Get-IrdbCategories) {
     $mi = New-Object System.Windows.Forms.ToolStripMenuItem ($c -replace '_', ' ')
     $mi.Tag = $c
@@ -585,6 +586,7 @@ $btnLoad.Add_Click({ Invoke-LoadBrand })
 $btnMore.Add_Click({ $menuMore.Show($btnMore, (New-Object System.Drawing.Point 0, $btnMore.Height)) })
 $btnAddRemote.Add_Click({ $menuRemote.Show($btnAddRemote, (New-Object System.Drawing.Point 0, $btnAddRemote.Height)) })
 $miReload.Add_Click({ Invoke-LoadBrand -Refresh })
+$miShortcut.Add_Click({ Invoke-Busy 'Adding shortcut...' { [void](New-DockIRShortcut); Set-Status 'DockIR shortcut added to the desktop.' } })
 foreach ($mi in $miCat.DropDownItems) {
     $mi.Add_Click({ $script:Category = $this.Tag; $cmbBrand.Text = ''; Import-Brands })
 }
@@ -759,6 +761,7 @@ $form.Add_Shown({
     }
     $script:Loaded = $true
     Update-StateLabel
+    try { if (Update-DockIRShortcut) { Set-Status 'A DockIR shortcut was added to your desktop.' } } catch {}   # nice to have, never blocks setup
     if ($Tab) {
         $tabs.SelectedTab = @{ Setup = $tabSetup; Remote = $tabRemote; Blaster = $tabBlaster }[$Tab]
     } elseif (-not (Get-Firmware)) {
